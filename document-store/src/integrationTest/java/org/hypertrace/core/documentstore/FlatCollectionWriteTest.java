@@ -4113,7 +4113,7 @@ public class FlatCollectionWriteTest extends BaseWriteTest {
               .documentType(DocumentType.FLAT)
               .query(
                   Query.builder()
-                      .addSelection(IdentifierExpression.of("item"))
+                      .addSelection(IdentifierExpression.of("item"), "item")
                       .addSelection(
                           AggregateExpression.of(COUNT, ConstantExpression.of(1)), VALUE_KEY)
                       .addAggregation(IdentifierExpression.of("item"))
