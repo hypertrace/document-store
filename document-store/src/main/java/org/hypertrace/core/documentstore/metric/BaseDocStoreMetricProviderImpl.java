@@ -26,6 +26,7 @@ import org.hypertrace.core.documentstore.CloseableIterator;
 import org.hypertrace.core.documentstore.Collection;
 import org.hypertrace.core.documentstore.Datastore;
 import org.hypertrace.core.documentstore.Document;
+import org.hypertrace.core.documentstore.DocumentType;
 import org.hypertrace.core.documentstore.model.config.CustomMetricConfig;
 import org.hypertrace.core.documentstore.model.options.QueryOptions;
 import org.hypertrace.core.documentstore.query.Query;
@@ -42,7 +43,6 @@ public abstract class BaseDocStoreMetricProviderImpl implements DocStoreMetricPr
   @Override
   public List<DocStoreMetric> getCustomMetrics(final CustomMetricConfig customMetricConfig) {
     try {
-      final String collectionName = customMetricConfig.collectionName();
       final Query query = customMetricConfig.query();
       query
           .getSelections()
@@ -57,7 +57,7 @@ public abstract class BaseDocStoreMetricProviderImpl implements DocStoreMetricPr
                 }
               });
 
-      final Collection collection = dataStore.getCollection(collectionName);
+      final Collection collection = getCollection(customMetricConfig);
       final List<DocStoreMetric> metrics = new ArrayList<>();
 
       try (final CloseableIterator<Document> iterator =
@@ -130,6 +130,14 @@ public abstract class BaseDocStoreMetricProviderImpl implements DocStoreMetricPr
       log.error("Unable to report metric: {}", customMetricConfig, e);
       return emptyList();
     }
+  }
+
+  private Collection getCollection(final CustomMetricConfig customMetricConfig) {
+    if (customMetricConfig.documentType() == DocumentType.NESTED) {
+      return dataStore.getCollection(customMetricConfig.collectionName());
+    }
+    return dataStore.getCollectionForType(
+        customMetricConfig.collectionName(), customMetricConfig.documentType());
   }
 
   private String getStringLabelValue(JsonNode jsonNode) {

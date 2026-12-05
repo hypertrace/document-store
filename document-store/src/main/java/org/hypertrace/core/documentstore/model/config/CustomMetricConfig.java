@@ -4,6 +4,7 @@ import lombok.Builder;
 import lombok.NonNull;
 import lombok.Value;
 import lombok.experimental.Accessors;
+import org.hypertrace.core.documentstore.DocumentType;
 import org.hypertrace.core.documentstore.query.Query;
 
 @Value
@@ -15,4 +16,5 @@ public class CustomMetricConfig {
   @NonNull String collectionName;
   @NonNull String metricName;
   @NonNull Query query;
+  @NonNull @Builder.Default DocumentType documentType = DocumentType.NESTED;
 }
