@@ -3,8 +3,8 @@ on:
   push:
     branches:
       - main
-  pull_request_target:
-    branches: 
+  pull_request:
+    branches:
       - main
 
 jobs:
@@ -15,8 +15,6 @@ jobs:
       - name: Check out code
         uses: actions/checkout@v4
         with:
-          ref: ${{github.event.pull_request.head.ref}}
-          repository: ${{github.event.pull_request.head.repo.full_name}}
           fetch-depth: 0
       
       - name: Build with Gradle
