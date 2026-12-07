@@ -1,5 +1,7 @@
 package org.hypertrace.core.documentstore;
 
+import static org.hypertrace.core.documentstore.expression.operators.AggregationOperator.COUNT;
+import static org.hypertrace.core.documentstore.model.config.CustomMetricConfig.VALUE_KEY;
 import static org.hypertrace.core.documentstore.utils.Utils.readFileFromResource;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -27,10 +29,15 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.stream.Collectors;
+import org.hypertrace.core.documentstore.expression.impl.AggregateExpression;
 import org.hypertrace.core.documentstore.expression.impl.ConstantExpression;
 import org.hypertrace.core.documentstore.expression.impl.IdentifierExpression;
 import org.hypertrace.core.documentstore.expression.impl.RelationalExpression;
+import org.hypertrace.core.documentstore.expression.impl.UnnestExpression;
 import org.hypertrace.core.documentstore.expression.operators.RelationalOperator;
+import org.hypertrace.core.documentstore.metric.DocStoreMetric;
+import org.hypertrace.core.documentstore.model.config.CustomMetricConfig;
 import org.hypertrace.core.documentstore.model.exception.DuplicateDocumentException;
 import org.hypertrace.core.documentstore.model.exception.SchemaMismatchException;
 import org.hypertrace.core.documentstore.model.options.MissingColumnStrategy;
@@ -4089,6 +4096,80 @@ public class FlatCollectionWriteTest extends BaseWriteTest {
             assertEquals("Seed", rs.getString("item"));
             assertEquals(1, rs.getInt("price"));
           });
+    }
+  }
+
+  @Nested
+  @DisplayName("Custom Metrics")
+  class CustomMetricTests {
+
+    @Test
+    @DisplayName("Should report grouped counts over flat columns")
+    void testGroupedCountOnFlatColumns() {
+      final CustomMetricConfig config =
+          CustomMetricConfig.builder()
+              .collectionName(FLAT_COLLECTION_NAME)
+              .metricName("item.count")
+              .documentType(DocumentType.FLAT)
+              .query(
+                  Query.builder()
+                      .addSelection(IdentifierExpression.of("item"), "item")
+                      .addSelection(
+                          AggregateExpression.of(COUNT, ConstantExpression.of(1)), VALUE_KEY)
+                      .addAggregation(IdentifierExpression.of("item"))
+                      .build())
+              .build();
+
+      final List<DocStoreMetric> metrics =
+          postgresDatastore.getDocStoreMetricProvider().getCustomMetrics(config);
+      metrics.forEach(metric -> assertEquals("item.count", metric.name()));
+
+      assertEquals(
+          Map.of(
+              "Soap", 3.0, "Shampoo", 2.0, "Comb", 2.0, "Mirror", 1.0, "Bottle", 1.0, "Cup", 1.0),
+          metrics.stream()
+              .collect(
+                  Collectors.toMap(metric -> metric.labels().get("item"), DocStoreMetric::value)));
+    }
+
+    @Test
+    @DisplayName("Should report counts over an unnested array column")
+    void testUnnestedArrayCount() {
+      final CustomMetricConfig config =
+          CustomMetricConfig.builder()
+              .collectionName(FLAT_COLLECTION_NAME)
+              .metricName("category.count")
+              .documentType(DocumentType.FLAT)
+              .query(
+                  Query.builder()
+                      .addFromClause(
+                          UnnestExpression.of(IdentifierExpression.of("categoryTags"), false))
+                      .addSelection(IdentifierExpression.of("categoryTags"), "category")
+                      .addSelection(
+                          AggregateExpression.of(COUNT, ConstantExpression.of(1)), VALUE_KEY)
+                      .addAggregation(IdentifierExpression.of("categoryTags"))
+                      .build())
+              .build();
+
+      final Map<String, Double> countsByCategory =
+          postgresDatastore.getDocStoreMetricProvider().getCustomMetrics(config).stream()
+              .collect(
+                  Collectors.toMap(
+                      metric -> metric.labels().get("category"), DocStoreMetric::value));
+
+      assertEquals(
+          Map.of(
+              "Hygiene",
+              3.0,
+              "PersonalCare",
+              2.0,
+              "HairCare",
+              2.0,
+              "Grooming",
+              2.0,
+              "HomeDecor",
+              1.0),
+          countsByCategory);
     }
   }
 
