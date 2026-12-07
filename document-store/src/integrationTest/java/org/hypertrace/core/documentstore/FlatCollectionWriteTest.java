@@ -4171,6 +4171,80 @@ public class FlatCollectionWriteTest extends BaseWriteTest {
               1.0),
           countsByCategory);
     }
+
+    @Test
+    @DisplayName("Should report a constant selection as a stable label")
+    void testConstantSelectionAsLabel() {
+      final String label = "it's \"flat\" ?%";
+      final CustomMetricConfig config =
+          CustomMetricConfig.builder()
+              .collectionName(FLAT_COLLECTION_NAME)
+              .metricName("constant.label.count")
+              .documentType(DocumentType.FLAT)
+              .query(
+                  Query.builder()
+                      .addSelection(ConstantExpression.of("ITEM"), "entityType")
+                      .addSelection(ConstantExpression.of(label), "weird")
+                      .addSelection(IdentifierExpression.of("item"), "item")
+                      .addSelection(
+                          AggregateExpression.of(COUNT, ConstantExpression.of(1)), VALUE_KEY)
+                      .addAggregation(IdentifierExpression.of("item"))
+                      .build())
+              .build();
+
+      final List<DocStoreMetric> metrics =
+          postgresDatastore.getDocStoreMetricProvider().getCustomMetrics(config);
+
+      assertEquals(6, metrics.size());
+      metrics.forEach(
+          metric -> {
+            assertEquals("ITEM", metric.labels().get("entityType"));
+            assertEquals(label, metric.labels().get("weird"));
+          });
+      assertEquals(
+          3.0,
+          metrics.stream()
+              .filter(metric -> "Soap".equals(metric.labels().get("item")))
+              .findFirst()
+              .orElseThrow()
+              .value());
+    }
+
+    @Test
+    @DisplayName("Should apply a count threshold to an unnested array with a constant label")
+    void testUnnestedArrayCountWithThresholdAndConstantLabel() {
+      final CustomMetricConfig config =
+          CustomMetricConfig.builder()
+              .collectionName(FLAT_COLLECTION_NAME)
+              .metricName("category.threshold.count")
+              .documentType(DocumentType.FLAT)
+              .query(
+                  Query.builder()
+                      .addFromClause(
+                          UnnestExpression.of(IdentifierExpression.of("categoryTags"), false))
+                      .addSelection(ConstantExpression.of("ITEM"), "entityType")
+                      .addSelection(IdentifierExpression.of("categoryTags"), "category")
+                      .addSelection(
+                          AggregateExpression.of(COUNT, ConstantExpression.of(1)), VALUE_KEY)
+                      .addAggregation(IdentifierExpression.of("categoryTags"))
+                      .setAggregationFilter(
+                          RelationalExpression.of(
+                              IdentifierExpression.of(VALUE_KEY),
+                              RelationalOperator.GT,
+                              ConstantExpression.of(2)))
+                      .build())
+              .build();
+
+      final Map<String, Double> countsByCategory =
+          postgresDatastore.getDocStoreMetricProvider().getCustomMetrics(config).stream()
+              .peek(metric -> assertEquals("ITEM", metric.labels().get("entityType")))
+              .collect(
+                  Collectors.toMap(
+                      metric -> metric.labels().get("category"), DocStoreMetric::value));
+
+      // Only categories used by more than two rows survive the threshold.
+      assertEquals(Map.of("Hygiene", 3.0), countsByCategory);
+    }
   }
 
   private Collection getFlatCollectionWithQueryTimeout(String queryTimeout) {
