@@ -82,9 +82,10 @@ public abstract class PostgresSelectTypeExpressionVisitor implements SelectTypeE
     List<SelectionSpec> selectionSpecs = postgresQueryParser.getQuery().getSelections();
 
     PostgresSelectTypeExpressionVisitor selectTypeExpressionVisitor =
-        new PostgresAggregateExpressionVisitor(
-            new PostgresFieldIdentifierExpressionVisitor(
-                new PostgresFunctionExpressionVisitor(postgresQueryParser)));
+        new PostgresConstantSelectionExpressionVisitor(
+            new PostgresAggregateExpressionVisitor(
+                new PostgresFieldIdentifierExpressionVisitor(
+                    new PostgresFunctionExpressionVisitor(postgresQueryParser))));
 
     // used for if alias is missing
     PostgresIdentifierExpressionVisitor identifierExpressionVisitor =

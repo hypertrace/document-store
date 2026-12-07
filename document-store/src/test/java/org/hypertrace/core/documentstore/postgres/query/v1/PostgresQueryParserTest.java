@@ -28,6 +28,7 @@ import static org.hypertrace.core.documentstore.expression.operators.SortOrder.A
 import static org.hypertrace.core.documentstore.expression.operators.SortOrder.DESC;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
 import java.util.List;
@@ -2567,6 +2568,90 @@ public class PostgresQueryParserTest {
             + "FROM \"testCollection\" "
             + "GROUP BY \"category\",(FLOOR( (\"lastActivity\" / 60000) )) * 60000",
         postgresQueryParser.parse());
+  }
+
+  @Nested
+  class ConstantSelectionTests {
+
+    private String parse(final Query query) {
+      return new PostgresQueryParser(TEST_TABLE, PostgresQueryTransformer.transform(query)).parse();
+    }
+
+    @Test
+    void testStringConstantIsInlinedAsQuotedLiteral() {
+      Query query =
+          Query.builder()
+              .addSelection(IdentifierExpression.of("tenantId"), "tenantId")
+              .addSelection(ConstantExpression.of("API"), "entityType")
+              .addSelection(AggregateExpression.of(COUNT, ConstantExpression.of(1)), "metric_value")
+              .addAggregation(IdentifierExpression.of("tenantId"))
+              .build();
+
+      assertEquals(
+          "SELECT document->'tenantId' AS \"tenantId\", 'API' AS \"entityType\", "
+              + "COUNT( 1 ) AS \"metric_value\" "
+              + "FROM \"testCollection\" GROUP BY document->'tenantId'",
+          parse(query));
+    }
+
+    @Test
+    void testStringConstantEscapesEmbeddedQuotes() {
+      Query query =
+          Query.builder()
+              .addSelection(ConstantExpression.of("it's \"a\" ?%"), "label")
+              .addSelection(AggregateExpression.of(COUNT, ConstantExpression.of(1)), "metric_value")
+              .build();
+
+      assertTrue(parse(query).contains("'it''s \"a\" ?%' AS \"label\""));
+    }
+
+    @Test
+    void testNumericAndBooleanConstants() {
+      Query query =
+          Query.builder()
+              .addSelection(ConstantExpression.of(42), "number")
+              .addSelection(ConstantExpression.of(1.5), "decimal")
+              .addSelection(ConstantExpression.of(true), "flag")
+              .build();
+
+      assertEquals(
+          "SELECT 42 AS \"number\", 1.5 AS \"decimal\", true AS \"flag\" "
+              + "FROM \"testCollection\"",
+          parse(query));
+    }
+
+    @Test
+    void testNonFiniteNumberIsRejected() {
+      Query query = Query.builder().addSelection(ConstantExpression.of(Double.NaN), "bad").build();
+
+      assertThrows(IllegalArgumentException.class, () -> parse(query));
+    }
+
+    @Test
+    void testNulCharacterIsRejected() {
+      Query query = Query.builder().addSelection(ConstantExpression.of("a\0b"), "bad").build();
+
+      assertThrows(IllegalArgumentException.class, () -> parse(query));
+    }
+
+    @Test
+    void testConstantInFilterIsStillBoundAsParameter() {
+      Query query =
+          Query.builder()
+              .addSelection(ConstantExpression.of("API"), "entityType")
+              .setFilter(
+                  RelationalExpression.of(
+                      IdentifierExpression.of("tenantId"), EQ, ConstantExpression.of("t1")))
+              .build();
+      PostgresQueryParser parser =
+          new PostgresQueryParser(TEST_TABLE, PostgresQueryTransformer.transform(query));
+
+      assertEquals(
+          "SELECT 'API' AS \"entityType\" FROM \"testCollection\" "
+              + "WHERE document->>'tenantId' = ?",
+          parser.parse());
+      assertEquals("t1", parser.getParamsBuilder().build().getObjectParams().get(1));
+    }
   }
 
   private static Query intervalQuery() {
