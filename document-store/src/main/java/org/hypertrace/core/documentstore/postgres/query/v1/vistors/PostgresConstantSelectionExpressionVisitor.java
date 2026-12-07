@@ -46,8 +46,7 @@ public class PostgresConstantSelectionExpressionVisitor
     }
 
     if (value instanceof Number) {
-      if (value instanceof Double && !Double.isFinite((Double) value)
-          || value instanceof Float && !Float.isFinite((Float) value)) {
+      if (!Double.isFinite(((Number) value).doubleValue())) {
         throw new IllegalArgumentException("A non-finite number cannot be selected as a constant");
       }
       return value.toString();

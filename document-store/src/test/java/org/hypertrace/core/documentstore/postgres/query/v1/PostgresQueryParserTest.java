@@ -27,6 +27,7 @@ import static org.hypertrace.core.documentstore.expression.operators.RelationalO
 import static org.hypertrace.core.documentstore.expression.operators.SortOrder.ASC;
 import static org.hypertrace.core.documentstore.expression.operators.SortOrder.DESC;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -52,6 +53,8 @@ import org.hypertrace.core.documentstore.postgres.Params;
 import org.hypertrace.core.documentstore.postgres.PostgresTableIdentifier;
 import org.hypertrace.core.documentstore.postgres.query.v1.transformer.FlatPostgresFieldTransformer;
 import org.hypertrace.core.documentstore.postgres.query.v1.transformer.PostgresQueryTransformer;
+import org.hypertrace.core.documentstore.postgres.query.v1.vistors.PostgresConstantSelectionExpressionVisitor;
+import org.hypertrace.core.documentstore.postgres.query.v1.vistors.PostgresFieldIdentifierExpressionVisitor;
 import org.hypertrace.core.documentstore.query.Filter;
 import org.hypertrace.core.documentstore.query.Pagination;
 import org.hypertrace.core.documentstore.query.Query;
@@ -2625,6 +2628,39 @@ public class PostgresQueryParserTest {
       Query query = Query.builder().addSelection(ConstantExpression.of(Double.NaN), "bad").build();
 
       assertThrows(IllegalArgumentException.class, () -> parse(query));
+    }
+
+    @Test
+    void testNonFiniteFloatIsRejected() {
+      Query query =
+          Query.builder()
+              .addSelection(ConstantExpression.of(Float.POSITIVE_INFINITY), "bad")
+              .build();
+
+      assertThrows(IllegalArgumentException.class, () -> parse(query));
+    }
+
+    @Test
+    void testUnsupportedConstantTypeIsDelegatedToTheBaseVisitor() {
+      PostgresConstantSelectionExpressionVisitor visitor =
+          new PostgresConstantSelectionExpressionVisitor(
+              new PostgresFieldIdentifierExpressionVisitor(
+                  new PostgresQueryParser(TEST_TABLE, Query.builder().build())));
+
+      assertThrows(
+          UnsupportedOperationException.class,
+          () -> visitor.visit(ConstantExpression.ofStrings(List.of("a", "b"))));
+    }
+
+    @Test
+    void testQueryParserIsTakenFromTheBaseVisitor() {
+      PostgresQueryParser parser = new PostgresQueryParser(TEST_TABLE, Query.builder().build());
+
+      assertSame(
+          parser,
+          new PostgresConstantSelectionExpressionVisitor(
+                  new PostgresFieldIdentifierExpressionVisitor(parser))
+              .getPostgresQueryParser());
     }
 
     @Test
