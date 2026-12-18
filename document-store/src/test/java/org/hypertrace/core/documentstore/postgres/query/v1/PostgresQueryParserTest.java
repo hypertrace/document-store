@@ -2595,4 +2595,200 @@ public class PostgresQueryParserTest {
         .addAggregation(bucket)
         .build();
   }
+
+  // ── ArrayRelationalFilterExpression + unnest (group-by on array column) ──
+
+  /**
+   * MATCH_ALL (ArrayOperator.ALL) on one JSONB array column combined with an unnest on a
+   * different JSONB array column. Before the fix, {@code PostgresUnnestQueryTransformer} threw
+   * {@code UnsupportedOperationException} when visiting the {@code
+   * ArrayRelationalFilterExpression}. After the fix the array-match filter stays on the main WHERE
+   * clause while the unnest proceeds independently.
+   */
+  @Test
+  void testAllOperatorWithJsonbArrayFieldAndUnnestOnDifferentColumn() {
+    Query query =
+        Query.builder()
+            .addSelection(IdentifierExpression.of("item"))
+            .addSelection(IdentifierExpression.of("sales.city"))
+            .setFilter(
+                ArrayRelationalFilterExpression.builder()
+                    .operator(ArrayOperator.ALL)
+                    .filter(
+                        RelationalExpression.of(
+                            IdentifierExpression.of("tags"),
+                            IN,
+                            ConstantExpression.ofStrings(List.of("premium", "sale"))))
+                    .build())
+            .addFromClause(UnnestExpression.of(IdentifierExpression.of("sales"), true))
+            .build();
+
+    PostgresQueryParser postgresQueryParser =
+        new PostgresQueryParser(TEST_TABLE, PostgresQueryTransformer.transform(query));
+    String sql = postgresQueryParser.parse();
+
+    // The ALL filter on 'tags' must stay on the main query (table0 WHERE), NOT move into the
+    // unnest. The unnest on 'sales' is independent.
+    assertEquals(
+        "With \n"
+            + "table0 as (SELECT * from \"testCollection\" "
+            + "WHERE document->'tags' @> ?::jsonb),\n"
+            + "table1 as (SELECT * from table0 t0 LEFT JOIN LATERAL "
+            + "jsonb_array_elements(CASE WHEN jsonb_typeof(document->'sales') = 'array' "
+            + "THEN document->'sales' ELSE '[]'::jsonb END) p1(\"sales\") on TRUE)\n"
+            + "SELECT document->'item' AS \"item\", sales->'city' AS \"sales_dot_city\" "
+            + "FROM table1",
+        sql);
+
+    Params params = postgresQueryParser.getParamsBuilder().build();
+    assertEquals(1, params.getObjectParams().size());
+    assertEquals("[\"premium\",\"sale\"]", params.getObjectParams().get(1));
+  }
+
+  /**
+   * MATCH_EXACTLY_ONE (ArrayOperator.EXACTLY_ONE) on one JSONB array column combined with
+   * an unnest on a different JSONB array column.
+   */
+  @Test
+  void testOneOperatorWithJsonbArrayFieldAndUnnestOnDifferentColumn() {
+    Query query =
+        Query.builder()
+            .addSelection(IdentifierExpression.of("item"))
+            .addSelection(IdentifierExpression.of("sales.city"))
+            .setFilter(
+                ArrayRelationalFilterExpression.builder()
+                    .operator(ArrayOperator.EXACTLY_ONE)
+                    .filter(
+                        RelationalExpression.of(
+                            IdentifierExpression.of("tags"),
+                            IN,
+                            ConstantExpression.ofStrings(List.of("premium", "sale"))))
+                    .build())
+            .addFromClause(UnnestExpression.of(IdentifierExpression.of("sales"), true))
+            .build();
+
+    PostgresQueryParser postgresQueryParser =
+        new PostgresQueryParser(TEST_TABLE, PostgresQueryTransformer.transform(query));
+    String sql = postgresQueryParser.parse();
+
+    assertEquals(
+        "With \n"
+            + "table0 as (SELECT * from \"testCollection\" "
+            + "WHERE (CASE WHEN jsonb_typeof(document->'tags') = 'array' "
+            + "THEN jsonb_array_length(document->'tags') ELSE 0 END) = 1 "
+            + "AND document->'tags' <@ ?::jsonb),\n"
+            + "table1 as (SELECT * from table0 t0 LEFT JOIN LATERAL "
+            + "jsonb_array_elements(CASE WHEN jsonb_typeof(document->'sales') = 'array' "
+            + "THEN document->'sales' ELSE '[]'::jsonb END) p1(\"sales\") on TRUE)\n"
+            + "SELECT document->'item' AS \"item\", sales->'city' AS \"sales_dot_city\" "
+            + "FROM table1",
+        sql);
+
+    Params params = postgresQueryParser.getParamsBuilder().build();
+    assertEquals(1, params.getObjectParams().size());
+    assertEquals("[\"premium\",\"sale\"]", params.getObjectParams().get(1));
+  }
+
+  /**
+   * MATCH_ALL on a native (flat) array column combined with an unnest on a different
+   * native array column. Uses {@link FlatPostgresFieldTransformer}.
+   */
+  @Test
+  void testAllOperatorWithNativeArrayFieldAndUnnestOnDifferentColumn() {
+    Query query =
+        Query.builder()
+            .addSelection(IdentifierExpression.of("item"))
+            .addSelection(IdentifierExpression.of("categories"))
+            .setFilter(
+                ArrayRelationalFilterExpression.builder()
+                    .operator(ArrayOperator.ALL)
+                    .filter(
+                        RelationalExpression.of(
+                            ArrayIdentifierExpression.ofStrings("tags"),
+                            IN,
+                            ConstantExpression.ofStrings(List.of("premium", "sale"))))
+                    .build())
+            .addFromClause(UnnestExpression.of(IdentifierExpression.of("categories"), true))
+            .build();
+
+    PostgresQueryParser postgresQueryParser =
+        new PostgresQueryParser(
+            TEST_TABLE,
+            PostgresQueryTransformer.transform(query),
+            new FlatPostgresFieldTransformer());
+    String sql = postgresQueryParser.parse();
+
+    // The ALL filter on 'tags' (native array) stays on the main WHERE clause.
+    // The unnest on 'categories' is independent. The flat transformer aliases the
+    // unnested column as 'categories_unnested' and re-aliases it back in the SELECT.
+    assertEquals(
+        "With \n"
+            + "table0 as (SELECT * from \"testCollection\"),\n"
+            + "table1 as (SELECT * from table0 t0 LEFT JOIN LATERAL "
+            + "unnest(\"categories\") p1(\"categories_unnested\") on TRUE)\n"
+            + "SELECT \"item\" AS \"item\", \"categories_unnested\" AS \"categories\" "
+            + "FROM table1 WHERE \"tags\" @> ?",
+        sql);
+
+    Params params = postgresQueryParser.getParamsBuilder().build();
+    assertEquals(1, params.getObjectParams().size());
+    Params.ArrayParam arrayParam = (Params.ArrayParam) params.getObjectParams().get(1);
+    assertEquals("text", arrayParam.getSqlType());
+    assertEquals(2, arrayParam.getValues().length);
+  }
+
+  /**
+   * MATCH_ALL combined with a regular relational filter AND an unnest. The AND tree
+   * should split correctly: the relational filter that references the unnest column moves to the
+   * unnest; the array-match filter stays on the main WHERE.
+   */
+  @Test
+  void testAllOperatorAndRelationalFilterWithUnnest() {
+    Query query =
+        Query.builder()
+            .addSelection(IdentifierExpression.of("item"))
+            .addSelection(IdentifierExpression.of("sales.city"))
+            .setFilter(
+                LogicalExpression.builder()
+                    .operator(AND)
+                    .operand(
+                        ArrayRelationalFilterExpression.builder()
+                            .operator(ArrayOperator.ALL)
+                            .filter(
+                                RelationalExpression.of(
+                                    IdentifierExpression.of("tags"),
+                                    IN,
+                                    ConstantExpression.ofStrings(List.of("premium", "sale"))))
+                            .build())
+                    .operand(
+                        RelationalExpression.of(
+                            IdentifierExpression.of("sales.city"),
+                            EQ,
+                            ConstantExpression.of("delhi")))
+                    .build())
+            .addFromClause(UnnestExpression.of(IdentifierExpression.of("sales"), true))
+            .build();
+
+    PostgresQueryParser postgresQueryParser =
+        new PostgresQueryParser(TEST_TABLE, PostgresQueryTransformer.transform(query));
+    String sql = postgresQueryParser.parse();
+
+    // The ALL filter on 'tags' stays on the main query (table0 WHERE).
+    // The relational filter on 'sales.city' moves to the unnest (table1 WHERE).
+    assertEquals(
+        "With \n"
+            + "table0 as (SELECT * from \"testCollection\" "
+            + "WHERE document->'tags' @> ?::jsonb),\n"
+            + "table1 as (SELECT * from table0 t0 LEFT JOIN LATERAL "
+            + "jsonb_array_elements(CASE WHEN jsonb_typeof(document->'sales') = 'array' "
+            + "THEN document->'sales' ELSE '[]'::jsonb END) p1(\"sales\") on TRUE)\n"
+            + "SELECT document->'item' AS \"item\", sales->'city' AS \"sales_dot_city\" "
+            + "FROM table1 WHERE sales->>'city' = ?",
+        sql);
+
+    Params params = postgresQueryParser.getParamsBuilder().build();
+    assertEquals(2, params.getObjectParams().size());
+    assertEquals("[\"premium\",\"sale\"]", params.getObjectParams().get(1));
+    assertEquals("delhi", params.getObjectParams().get(2));
+  }
 }
