@@ -253,12 +253,12 @@ public class PostgresUnnestQueryTransformer implements QueryTransformer {
 
     @Override
     public List<FilterTypeExpression> visit(final ArrayRelationalFilterExpression expression) {
-      throw new UnsupportedOperationException();
+      return List.of(expression);
     }
 
     @Override
     public List<FilterTypeExpression> visit(final DocumentArrayFilterExpression expression) {
-      throw new UnsupportedOperationException();
+      return List.of(expression);
     }
   }
 
@@ -298,13 +298,19 @@ public class PostgresUnnestQueryTransformer implements QueryTransformer {
 
     @Override
     public Boolean visit(final ArrayRelationalFilterExpression expression) {
-      throw new UnsupportedOperationException();
+      // Array-match filters (ALL, EXACTLY_ONE, ANY) generate self-contained SQL
+      // (e.g. @>, array_length checks). They must stay on the main WHERE clause —
+      // moving them into an unnest sub-expression for a different column would
+      // produce invalid SQL.
+      return false;
     }
 
     @SuppressWarnings("unchecked")
     @Override
     public Boolean visit(final DocumentArrayFilterExpression expression) {
-      throw new UnsupportedOperationException();
+      // Document-array filters are self-contained like array-match filters.
+      // Keep them on the main WHERE clause.
+      return false;
     }
   }
 }
