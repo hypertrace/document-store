@@ -45,6 +45,7 @@ import org.hypertrace.core.documentstore.expression.impl.KeyExpression;
 import org.hypertrace.core.documentstore.expression.impl.LogicalExpression;
 import org.hypertrace.core.documentstore.expression.impl.RelationalExpression;
 import org.hypertrace.core.documentstore.expression.impl.UnnestExpression;
+import org.hypertrace.core.documentstore.expression.operators.AggregationOperator;
 import org.hypertrace.core.documentstore.expression.operators.ArrayOperator;
 import org.hypertrace.core.documentstore.expression.operators.FunctionOperator;
 import org.hypertrace.core.documentstore.postgres.Params;
@@ -397,8 +398,10 @@ public class PostgresQueryParserTest {
     String sql = postgresQueryParser.parse();
 
     assertEquals(
-        "SELECT ARRAY_AGG(DISTINCT CAST (document->>'quantity' AS NUMERIC)) AS \"qty_distinct\", "
-            + "ARRAY_LENGTH( ARRAY_AGG(DISTINCT CAST (document->>'quantity' AS NUMERIC)), 1 ) AS \"qty_distinct_length\" "
+        "SELECT COALESCE(ARRAY_AGG(DISTINCT CAST (document->>'quantity' AS NUMERIC)) "
+            + "FILTER (WHERE CAST (document->>'quantity' AS NUMERIC) IS NOT NULL), '{}') AS \"qty_distinct\", "
+            + "ARRAY_LENGTH( COALESCE(ARRAY_AGG(DISTINCT CAST (document->>'quantity' AS NUMERIC)) "
+            + "FILTER (WHERE CAST (document->>'quantity' AS NUMERIC) IS NOT NULL), '{}'), 1 ) AS \"qty_distinct_length\" "
             + "FROM \"testCollection\" "
             + "WHERE CAST (document->>'price' AS NUMERIC) = ? "
             + "GROUP BY document->'item'",
@@ -406,6 +409,59 @@ public class PostgresQueryParserTest {
 
     Params params = postgresQueryParser.getParamsBuilder().build();
     assertEquals(10, params.getObjectParams().get(1));
+  }
+
+  @Test
+  void testAggregationExpressionDistinctArraySkipsNullsFromPreservedUnnest() {
+    org.hypertrace.core.documentstore.query.Query query =
+        org.hypertrace.core.documentstore.query.Query.builder()
+            .addAggregation(IdentifierExpression.of("item"))
+            .addSelection(IdentifierExpression.of("item"))
+            .addSelection(
+                AggregateExpression.of(DISTINCT_ARRAY, IdentifierExpression.of("sales.medium")),
+                "mediums")
+            .addFromClause(UnnestExpression.of(IdentifierExpression.of("sales"), true))
+            .build();
+
+    PostgresQueryParser postgresQueryParser =
+        new PostgresQueryParser(TEST_TABLE, PostgresQueryTransformer.transform(query));
+    String sql = postgresQueryParser.parse();
+
+    // The LEFT JOIN LATERAL keeps a NULL for rows whose array was NULL or empty, so the
+    // aggregation must discard it rather than emit an array containing a null element.
+    assertEquals(
+        "With \n"
+            + "table0 as (SELECT * from \"testCollection\"),\n"
+            + "table1 as (SELECT * from table0 t0 LEFT JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(document->'sales') = 'array' THEN document->'sales' ELSE '[]'::jsonb END) p1(\"sales\") on TRUE)\n"
+            + "SELECT document->'item' AS \"item\", "
+            + "COALESCE(ARRAY_AGG(DISTINCT CAST (sales->>'medium' AS NUMERIC)) "
+            + "FILTER (WHERE CAST (sales->>'medium' AS NUMERIC) IS NOT NULL), '{}') AS \"mediums\" "
+            + "FROM table1 "
+            + "GROUP BY document->'item'",
+        sql);
+  }
+
+  @Test
+  @SuppressWarnings("deprecation")
+  void testAggregationExpressionDeprecatedDistinctSkipsNulls() {
+    org.hypertrace.core.documentstore.query.Query query =
+        org.hypertrace.core.documentstore.query.Query.builder()
+            .addAggregation(IdentifierExpression.of("item"))
+            .addSelection(
+                AggregateExpression.of(
+                    AggregationOperator.DISTINCT, IdentifierExpression.of("quantity")),
+                "qty_distinct")
+            .build();
+
+    PostgresQueryParser postgresQueryParser =
+        new PostgresQueryParser(TEST_TABLE, PostgresQueryTransformer.transform(query));
+
+    assertEquals(
+        "SELECT COALESCE(ARRAY_AGG(DISTINCT CAST (document->>'quantity' AS NUMERIC)) "
+            + "FILTER (WHERE CAST (document->>'quantity' AS NUMERIC) IS NOT NULL), '{}') AS \"qty_distinct\" "
+            + "FROM \"testCollection\" "
+            + "GROUP BY document->'item'",
+        postgresQueryParser.parse());
   }
 
   @Test
@@ -437,11 +493,14 @@ public class PostgresQueryParserTest {
 
     assertEquals(
         "SELECT document->'item' AS \"item\", document->'price' AS \"price\", "
-            + "ARRAY_AGG(DISTINCT CAST (document->>'quantity' AS NUMERIC)) AS \"quantities\", "
-            + "ARRAY_LENGTH( ARRAY_AGG(DISTINCT CAST (document->>'quantity' AS NUMERIC)), 1 ) AS \"num_quantities\" "
+            + "COALESCE(ARRAY_AGG(DISTINCT CAST (document->>'quantity' AS NUMERIC)) "
+            + "FILTER (WHERE CAST (document->>'quantity' AS NUMERIC) IS NOT NULL), '{}') AS \"quantities\", "
+            + "ARRAY_LENGTH( COALESCE(ARRAY_AGG(DISTINCT CAST (document->>'quantity' AS NUMERIC)) "
+            + "FILTER (WHERE CAST (document->>'quantity' AS NUMERIC) IS NOT NULL), '{}'), 1 ) AS \"num_quantities\" "
             + "FROM \"testCollection\" "
             + "GROUP BY document->'item',document->'price' "
-            + "HAVING ARRAY_LENGTH( ARRAY_AGG(DISTINCT CAST (document->>'quantity' AS NUMERIC)), 1 ) = ? "
+            + "HAVING ARRAY_LENGTH( COALESCE(ARRAY_AGG(DISTINCT CAST (document->>'quantity' AS NUMERIC)) "
+            + "FILTER (WHERE CAST (document->>'quantity' AS NUMERIC) IS NOT NULL), '{}'), 1 ) = ? "
             + "ORDER BY document->'item' DESC NULLS LAST",
         sql);
 

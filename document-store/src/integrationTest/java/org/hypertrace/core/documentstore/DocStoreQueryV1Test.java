@@ -932,6 +932,55 @@ public class DocStoreQueryV1Test {
   }
 
   @ParameterizedTest
+  @ArgumentsSource(PostgresProvider.class)
+  public void testDistinctArrayOverPreservedUnnestExcludesNulls(String dataStoreName)
+      throws IOException {
+    Datastore datastore = datastoreMap.get(dataStoreName);
+    String collectionName = "distinct_array_null_collection";
+    datastore.deleteCollection(collectionName);
+    datastore.createCollection(collectionName, null);
+    Collection collection = datastore.getCollection(collectionName);
+
+    try {
+      collection.upsert(
+          new SingleValueKey(TENANT_ID, "populated"),
+          new JSONDocument("{\"item\":\"populated\",\"tags\":[\"a\",\"b\",\"a\"]}"));
+      // Empty and missing arrays both survive the LEFT JOIN LATERAL as a NULL row. Previously the
+      // aggregation collected that NULL, returning an array holding a null element.
+      collection.upsert(
+          new SingleValueKey(TENANT_ID, "empty"),
+          new JSONDocument("{\"item\":\"empty\",\"tags\":[]}"));
+      collection.upsert(
+          new SingleValueKey(TENANT_ID, "missing"), new JSONDocument("{\"item\":\"missing\"}"));
+
+      Query query =
+          Query.builder()
+              .addAggregation(IdentifierExpression.of("item"))
+              .addSelection(IdentifierExpression.of("item"))
+              .addSelection(
+                  AggregateExpression.of(DISTINCT_ARRAY, IdentifierExpression.of("tags")), "tags")
+              .addFromClause(UnnestExpression.of(IdentifierExpression.of("tags"), true))
+              .addSort(IdentifierExpression.of("item"), ASC)
+              .build();
+
+      Iterator<Document> resultDocs = collection.aggregate(query);
+      Map<String, List<?>> tagsByItem = new HashMap<>();
+      while (resultDocs.hasNext()) {
+        Map<String, Object> result = Utils.convertDocumentToMap(resultDocs.next());
+        tagsByItem.put((String) result.get("item"), (List<?>) result.get("tags"));
+      }
+
+      assertEquals(3, tagsByItem.size());
+      // Unnested jsonb elements retain their JSON quoting
+      assertEquals(List.of("\"a\"", "\"b\""), tagsByItem.get("populated"));
+      assertEquals(List.of(), tagsByItem.get("empty"));
+      assertEquals(List.of(), tagsByItem.get("missing"));
+    } finally {
+      datastore.deleteCollection(collectionName);
+    }
+  }
+
+  @ParameterizedTest
   @ArgumentsSource(MongoProvider.class)
   public void testSortByListSizeWithMissingField(String dataStoreName) throws IOException {
     Datastore datastore = datastoreMap.get(dataStoreName);
